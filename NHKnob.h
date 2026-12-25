@@ -4,12 +4,12 @@
 
 //==============================================================================
 // nh::Knob (NINE HANDS | DSP, skill potards-nine-hands-dsp) adapte aux calques du pack Peachy (design v7) :
-//   couronne      (tourne, flou de mouvement)
+//   couronne      (tourne)
 //   reflet        (FIXE, monde : alpha multiplie par l'alpha de la couronne tournee -> rien ne flotte dans les creux)
 //   centre        (FIXE : disque brosse + biseau metal, la lumiere ne bouge pas)
-//   index         (tourne, meme angle, flou de mouvement)
+//   index         (tourne, meme angle)
 // L'ombre portee est cuite dans le fond du pack (lumiere en haut a gauche a 45 deg).
-// Flou : longueur = angle parcouru pendant l'image, montee immediate, retombee x0,6 par image, pas de 3 deg max.
+// Toujours net pendant la rotation (aucun flou de mouvement).
 // Anti-gel v2 : timer 30 Hz, paint() ne fait que dessiner l'image prete, caches reconstruits par le timer seulement.
 //==============================================================================
 namespace nh
@@ -18,9 +18,6 @@ struct KnobStyle
 {
     float startAngle = juce::degreesToRadians (-135.0f);
     float endAngle   = juce::degreesToRadians ( 135.0f);
-    float blurMax    = juce::degreesToRadians (40.0f);
-    float blurStep   = juce::degreesToRadians (3.0f);
-    float blurDecay  = 0.6f;
     float dragPixels = 250.0f;
     float hitRatio   = 0.975f;     // disque cliquable / demi-cote du calque
 };
@@ -37,7 +34,6 @@ public:
           attachment (p, [this] (float v) { target = param.convertTo0to1 (v); }, nullptr)
     {
         attachment.sendInitialUpdate();
-        lastAngle = angleFor (target);
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
         startTimerHz (30);
     }
@@ -111,36 +107,23 @@ private:
         if (resizeSettle > 0 && --resizeSettle == 0) { rebuildCache(); dirty = true; }
 
         const auto a = angleFor (target);
-        const auto v = a - lastAngle;
-        lastAngle = a;
-        if (std::abs (v) > 1.0e-5f) blurDir = v > 0.0f ? 1.0f : -1.0f;
-        blurSpan = juce::jmax (juce::jmin (std::abs (v), style.blurMax), blurSpan * style.blurDecay);
-        if (blurSpan < 0.002f) blurSpan = 0.0f;
-
-        const bool changed = dirty || std::abs (a - drawnAngle) > 1.0e-4f || blurSpan != drawnSpan;
+        const bool changed = dirty || std::abs (a - drawnAngle) > 1.0e-4f;
         if (changed && crownC.isValid())
         {
             renderFrame (a);
-            drawnAngle = a; drawnSpan = blurSpan; dirty = false;
+            drawnAngle = a; dirty = false;
             repaint();
         }
     }
 
-    // calque tourne (moyenne de positions pendant le flou), dans une image de px x px
+    // calque tourne, dans une image de px x px
     void drawRotated (juce::Image& dst, const juce::Image& src, float a)
     {
         dst.clear (dst.getBounds());
         juce::Graphics g (dst);
         g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
         const float c = (float) px * 0.5f;
-        if (blurSpan <= 0.0f) { g.drawImageTransformed (src, juce::AffineTransform::rotation (a, c, c), false); return; }
-        const int n = juce::jlimit (4, 16, (int) std::ceil (blurSpan / style.blurStep) + 1);
-        for (int k = 0; k < n; ++k)
-        {
-            const auto t = (float) k / (float) (n - 1);
-            g.setOpacity (1.0f / (float) (k + 1));                         // moyenne progressive
-            g.drawImageTransformed (src, juce::AffineTransform::rotation (a - blurDir * blurSpan * t, c, c), false);
-        }
+        g.drawImageTransformed (src, juce::AffineTransform::rotation (a, c, c), false);
     }
 
     void renderFrame (float a)
@@ -201,9 +184,9 @@ private:
     Style style;
     juce::ParameterAttachment attachment;
     juce::Image crownC, reflC, centerC, markC, frame, crownBuf, markBuf, reflBuf;
-    float scale = 1.0f, target = 0.0f, lastAngle = 0.0f;
-    float blurSpan = 0.0f, blurDir = 1.0f, lastY = 0.0f;
-    float drawnAngle = 1.0e9f, drawnSpan = -1.0f;
+    float scale = 1.0f, target = 0.0f;
+    float lastY = 0.0f;
+    float drawnAngle = 1.0e9f;
     int px = 0, resizeSettle = 0, scaleTick = 0;
     bool dragging = false, dirty = true;
 

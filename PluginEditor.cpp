@@ -1,8 +1,6 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
 #include "Layout.h"
-#include "WigaWindowSize.h"
-#include "NineHandsGlow.h"
 
 using namespace juce;
 
@@ -180,6 +178,7 @@ PeachyAudioProcessorEditor::PeachyAudioProcessorEditor (PeachyAudioProcessor& p)
 
     for (int i = 0; i < numValueIds; ++i) lastValues[i] = proc.raw (valueIds[i]);
     lastPresetCounter = proc.presetCounter.load();
+    linePreset = buildPresetLine();
     lastMidiCount = proc.midiCounter.load();
     ledLevel[0] = proc.raw ("preampOn") > 0.5f ? 1.0f : 0.0f;
     ledLevel[1] = proc.raw ("fuzzOn") > 0.5f ? 1.0f : 0.0f;
@@ -241,6 +240,7 @@ void PeachyAudioProcessorEditor::flash (const String& s)
     flashLine = s;
     flashUntil = Time::getMillisecondCounterHiRes() + 1800.0;
     statusUntil = jmax (statusUntil, flashUntil);
+    lastPresetCounter = proc.presetCounter.load();
 }
 
 // cache du fond a la resolution physique de l'ecran (reconstruit par le timer seulement)
@@ -316,13 +316,9 @@ String PeachyAudioProcessorEditor::buildStatusLine() const
 
 String PeachyAudioProcessorEditor::buildPresetLine() const
 {
-    const int cp = proc.currentPreset.load();
-    String s;
-    if (cp >= 0 && cp < PeachyAudioProcessor::getNumFactoryPresets())
-        s << "P" << (cp + 1) << "  " << PeachyAudioProcessor::getFactoryPreset (cp).name;
-    else if (cp > 100) s << "User " << (cp - 100);
-    else               s << "Edited";
-    if (! proc.modelsLoaded()) s << "  -  fuzz captures not loaded";
+    String s = proc.presets.line (proc.currentPreset.load(), PeachyAudioProcessor::getNumFactoryPresets(),
+                                  [] (int i) { return "P" + String (i + 1) + "  " + PeachyAudioProcessor::getFactoryPreset (i).name; });
+    if (! proc.modelsLoaded()) s << "  -  no fuzz captures";
     return s;
 }
 
@@ -332,6 +328,7 @@ void PeachyAudioProcessorEditor::timerCallback()
     const double now = Time::getMillisecondCounterHiRes();
     if (getPeer() != lastPeer || now - lastRendererCheckMs > 1000.0) { lastRendererCheckMs = now; useSoftwareRenderer(); }
     hostLock.track (*this);
+    sizeKeeper.tick (*this, getHeight(), [this] { return sizeHeight (NineHandsWindow::openIndex (JucePlugin_Name, proc.uiSizeIdx.load(), numSizes)); }, [this] (int h) { setScaledHeight (h); });
 
     if (resizeSettle > 0 && --resizeSettle == 0) rebuildCaches();
     else if (resizeSettle == 0 && now - lastScaleCheckMs > 250.0)
@@ -362,8 +359,12 @@ void PeachyAudioProcessorEditor::timerCallback()
         if (std::abs (v - lastValues[i]) > 1.0e-4f) { lastValues[i] = v; changed = i; ++numChanged; }
     }
     const int pcount = proc.presetCounter.load();
-    if (pcount != lastPresetCounter) { lastPresetCounter = pcount; numChanged = 0; statusUntil = 0.0; }
-    if (numChanged == 1) { lastChanged = changed; statusUntil = now + 2500.0; learnLineUntil = 0.0; flashUntil = 0.0; }
+    if (pcount != lastPresetCounter) { lastPresetCounter = pcount; numChanged = 0; statusUntil = learnLineUntil = flashUntil = 0.0; }       // preset charge : son nom tout de suite
+    if (numChanged == 1)
+    {
+        lastChanged = changed; statusUntil = now + 2500.0; learnLineUntil = 0.0; flashUntil = 0.0;
+        if (changed < 12) proc.currentPreset = NineHandsPresets::editedIndex;       // reglage du preset : son nom reste affiche, suivi de « * »
+    }
     for (int i = 0; i < PeachyAudioProcessor::numKnobs; ++i)
         if (knobs[i]->isDragging()) { lastChanged = i; statusUntil = now + 2500.0; }
 
@@ -386,12 +387,6 @@ void PeachyAudioProcessorEditor::timerCallback()
     if (mc != lastMidiCount) { lastMidiCount = mc; midiFlash = 8; }
     if (midiFlash > 0) --midiFlash;
 
-    // fondu croise : ~120 ms a l'apparition, ~300 ms au retour de la barre de presets
-    const float target = now < statusUntil ? 1.0f : 0.0f;
-    statusAlpha += (target - statusAlpha) * (target > statusAlpha ? 0.55f : 0.20f);
-    if (statusAlpha < 0.005f) statusAlpha = 0.0f;
-    if (statusAlpha > 0.995f) statusAlpha = 1.0f;
-
     // LED : PREAMP (gauche), FUZZ (droite) ; fondu 0,45 a l'allumage / 0,28 a l'extinction
     const bool on[2] = { proc.raw ("preampOn") > 0.5f, proc.raw ("fuzzOn") > 0.5f };
     const Rectangle<float> gr[2] = { layout::glowL, layout::glowR };
@@ -408,6 +403,7 @@ void PeachyAudioProcessorEditor::timerCallback()
     if (flashUntil > now) st = flashLine;
     else if (learnLineUntil > 0.0 && now < learnLineUntil + 800.0) st = learnLine;
     else st = buildStatusLine();
+    statusAlpha = now < statusUntil && st.isNotEmpty() ? 1.0f : 0.0f;       // la ligne d'etat remplace le nom du preset (sans fondu, jamais d'ecran vide) ; les fleches restent
     const auto pl = buildPresetLine();
     if (std::abs (statusAlpha - drawnStatus) > 0.003f || (statusAlpha > 0.0f && st != lineStatus) || pl != linePreset
         || hoverZone != drawnHover || midiFlash > 0)
@@ -453,7 +449,7 @@ void PeachyAudioProcessorEditor::drawDisplay (Graphics& g)
     drawLine (linePreset, 1.0f - a, midiFlash > 0 ? Colour (0xffff9a80) : screenText.withAlpha (hoverZone == 2 ? 1.0f : 0.94f));
     drawLine (lineStatus, a, screenText);
     // fleches cuites dans le fond : on les eclaire au survol
-    if (a < 0.5f && (hoverZone == 1 || hoverZone == 3))
+    if (hoverZone == 1 || hoverZone == 3)
     {
         const auto c = hoverZone == 1 ? layout::arrowL : layout::arrowR;
         ColourGradient halo (screenText.withAlpha (0.22f), c.x, c.y, screenText.withAlpha (0.0f), c.x + 11.0f, c.y, true);
@@ -499,7 +495,7 @@ void PeachyAudioProcessorEditor::mouseDown (const MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) { showContextMenu (&e); return; }
     const int z = presetZoneAt (e.position / ((float) getHeight() / baseH));
-    if (z != 0 && statusAlpha > 0.0f) { statusUntil = 0.0; flashUntil = 0.0; learnLineUntil = 0.0; return; }   // un clic fait revenir la barre
+    if (z != 0) statusUntil = flashUntil = learnLineUntil = 0.0;       // la ligne d'etat ne bloque pas les clics
     switch (z)
     {
         case 1: stepPreset (-1); break;
@@ -511,36 +507,25 @@ void PeachyAudioProcessorEditor::mouseDown (const MouseEvent& e)
 
 void PeachyAudioProcessorEditor::stepPreset (int delta)
 {
-    const int n = PeachyAudioProcessor::getNumFactoryPresets();
-    int cp = proc.currentPreset.load();
-    if (cp < 0 || cp >= n) cp = delta > 0 ? -1 : 0;
-    proc.applyFactoryPreset ((cp + delta + n) % n);
+    userPresets.step (delta, proc.currentPreset.load(), PeachyAudioProcessor::getNumFactoryPresets(), [this] (int i) { proc.applyFactoryPreset (i); });
 }
 
 void PeachyAudioProcessorEditor::buildPresetMenu (PopupMenu& m)
 {
     m.setLookAndFeel (&menuLnf);
     NineHandsMenu::addHeader (m, menuLnf.f, NineHandsMenu::icoPreset, menuAccent, "Presets", buildPresetLine());
-    m.addSectionHeader ("Factory presets");
+    m.addSectionHeader ("Factory Presets");
     for (int i = 0; i < PeachyAudioProcessor::getNumFactoryPresets(); ++i)
-        m.addItem (100 + i, "Preset " + String (i + 1) + "  " + PeachyAudioProcessor::getFactoryPreset (i).name, true, proc.currentPreset.load() == i);
+        NineHandsMenu::addItem (m, 100 + i, String (i + 1) + ". " + PeachyAudioProcessor::getFactoryPreset (i).name, NineHandsMenu::icoDot, true, proc.currentPreset.load() == i);
     m.addSeparator();
-    PopupMenu load, save;
-    for (int slot = 1; slot <= 9; ++slot)
-    {
-        const bool exists = proc.hasUserPreset (slot);
-        load.addItem (200 + slot, "User preset " + String (slot) + (exists ? "" : "  (empty)"), exists, proc.currentPreset.load() == 100 + slot);
-        save.addItem (300 + slot, "Save user preset " + String (slot) + (exists ? "  (overwrite)" : ""));
-    }
-    m.addSubMenu ("Load user preset", load);
-    m.addSubMenu ("Save user preset", save);
+    userPresets.add (m, proc.currentPreset.load());
 }
 
 void PeachyAudioProcessorEditor::showPresetMenu()
 {
     PopupMenu m;
     buildPresetMenu (m);
-    m.showMenuAsync (PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (scaled (layout::display))),
+    m.showMenuAsync (NineHandsWindow::centredOn (m, menuLnf, localAreaToGlobal (scaled (layout::display))),
         [safe = Component::SafePointer<PeachyAudioProcessorEditor> (this)] (int r) { if (safe != nullptr && r != 0) safe->handleMenu (r); });
 }
 
@@ -549,7 +534,7 @@ void PeachyAudioProcessorEditor::buildContextMenu (PopupMenu& menu, int learnIdx
     using namespace NineHandsMenu;
     menu.setLookAndFeel (&menuLnf);
     const int lt = proc.learnTarget.load();
-    auto ccText = [this] (int i) { const int cc = proc.ccMap[i].load(); return cc >= 0 ? "CC " + String (cc) : String ("not assigned"); };
+    auto ccText = [this] (int i) { const int cc = proc.ccMap[i].load(); return cc >= 0 ? "CC " + String (cc) : String ("Not Assigned"); };
     if (learnIdx >= 0 && learnIdx < PeachyAudioProcessor::numLearn)
     {
         // clic droit sur une commande (tronc commun) : en-tete, MIDI Learn, Clear MIDI, Cancel MIDI learn
@@ -558,30 +543,22 @@ void PeachyAudioProcessorEditor::buildContextMenu (PopupMenu& menu, int learnIdx
         addHeader (menu, menuLnf.f, ico, menuAccent, name, "MIDI: " + ccText (learnIdx));
         menu.addItem (1000 + learnIdx, "MIDI Learn: " + name, true, lt == learnIdx);
         menu.addItem (1100 + learnIdx, "Clear MIDI: " + name, proc.ccMap[learnIdx].load() >= 0);
-        menu.addItem (1200, "Cancel MIDI learn", lt >= 0);
+        menu.addItem (1200, "Cancel MIDI Learn", lt >= 0);
         return;
     }
 
-    addHeader (menu, menuLnf.f, icoPedal, menuAccent, "Peachy", "Preamp + fuzz  v" + String (JucePlugin_VersionString));
+    addHeader (menu, menuLnf.f, icoPedal, menuAccent, "Peachy", "Preamp + Fuzz  v" + String (JucePlugin_VersionString));
     PopupMenu factory;
     for (int i = 0; i < PeachyAudioProcessor::getNumFactoryPresets(); ++i)
         NineHandsMenu::addItem (factory, 100 + i, String (i + 1) + ". " + PeachyAudioProcessor::getFactoryPreset (i).name, icoDot, true, proc.currentPreset.load() == i);
-    menu.addSubMenu ("Factory presets", factory);
-    PopupMenu load, save;
-    for (int slot = 1; slot <= 9; ++slot)
-    {
-        const bool exists = proc.hasUserPreset (slot);
-        load.addItem (200 + slot, "User " + String (slot) + (exists ? "" : "  (empty)"), exists, proc.currentPreset.load() == 100 + slot);
-        save.addItem (300 + slot, "User " + String (slot) + (exists ? "  (overwrite)" : ""));
-    }
-    menu.addSubMenu ("Load user preset", load);
-    menu.addSubMenu ("Save user preset", save);
+    menu.addSubMenu ("Factory Presets", factory);
+    userPresets.add (menu, proc.currentPreset.load());
     menu.addSeparator();
 
     PopupMenu settings;
     const int gNow = jlimit (0, 3, roundToInt (proc.raw ("gate")));
     const char* gateNames[4] = { "Off", "Light (default)", "Medium", "Strong" };
-    settings.addSectionHeader ("Noise gate");
+    settings.addSectionHeader ("Noise Gate");
     for (int i = 0; i < 4; ++i) NineHandsMenu::addItem (settings, 50 + i, gateNames[i], i == 0 ? icoDot : icoGate, true, gNow == i);
     menu.addSubMenu ("Settings", settings);
     menu.addSeparator();
@@ -591,15 +568,15 @@ void PeachyAudioProcessorEditor::buildContextMenu (PopupMenu& menu, int learnIdx
     for (int i = 0; i < PeachyAudioProcessor::numLearn; ++i)
         NineHandsMenu::addItem (midi, 1000 + i, "Learn: " + String (PeachyAudioProcessor::learnDef (i).name) + " (" + ccText (i) + ")", i >= 10 ? icoSwitch : icoMidi, true, lt == i);
     midi.addSeparator();
-    midi.addItem (1200, "Cancel MIDI learn", lt >= 0);
-    midi.addItem (1201, "Clear all MIDI assignments");
+    midi.addItem (1200, "Cancel MIDI Learn", lt >= 0);
+    midi.addItem (1201, "Clear All MIDI Assignments");
     menu.addSubMenu ("MIDI", midi);
     menu.addSeparator();
 
     const char* names[numSizes] = { "60 %", "75 %", "100 %" };
     const int heights[numSizes] = { sizeHeight (0), sizeHeight (1), sizeHeight (2) };
-    menu.addSubMenu ("Plugin size", NineHandsWindow::sizeMenu (JucePlugin_Name, numSizes, names, heights, getHeight()));
-    menu.addSubMenu ("Glow intensity", NineHandsWindow::glowMenu (roundToInt (glow * 100.0f)));
+    menu.addSubMenu ("Plugin Size", NineHandsWindow::sizeMenu (JucePlugin_Name, numSizes, names, heights, getHeight()));
+    menu.addSubMenu ("Glow Intensity", NineHandsWindow::glowMenu (roundToInt (glow * 100.0f)));
 }
 
 void PeachyAudioProcessorEditor::showContextMenu (const MouseEvent*, int learnIdx)
@@ -612,6 +589,7 @@ void PeachyAudioProcessorEditor::showContextMenu (const MouseEvent*, int learnId
 
 void PeachyAudioProcessorEditor::handleMenu (int r)
 {
+    if (userPresets.handle (r)) return;
     auto& pr = proc;
     int inst = pr.uiSizeIdx.load();
     const int sz = NineHandsWindow::handleSize (r, JucePlugin_Name, numSizes, inst);
@@ -621,8 +599,6 @@ void PeachyAudioProcessorEditor::handleMenu (int r)
     else if (r == NineHandsWindow::idMomentary) pr.setParamValue ("midiFsMode", 1.0f);
     else if (r >= 50 && r <= 53) pr.setParamValue ("gate", (float) (r - 50));
     else if (r >= 100 && r < 200) pr.applyFactoryPreset (r - 100);
-    else if (r > 200 && r < 300)  pr.loadUserPreset (r - 200);
-    else if (r > 300 && r < 400)  pr.saveUserPreset (r - 300);
     else if (r >= 1000 && r < 1000 + PeachyAudioProcessor::numLearn)
         pr.learnTarget.store (pr.learnTarget.load() == r - 1000 ? -1 : r - 1000);     // re-cliquer annule
     else if (r >= 1100 && r < 1100 + PeachyAudioProcessor::numLearn) pr.ccMap[r - 1100].store (-1);

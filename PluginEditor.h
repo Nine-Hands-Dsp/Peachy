@@ -76,6 +76,7 @@ public:
     void buildPresetMenu (juce::PopupMenu&);
     NineHandsMenu::MenuLnf menuLnf;
     NineHandsWindow::HostLock hostLock;    // fenetre du DAW : jamais sous 60 %, jamais au-dela de 150 %
+    NineHandsWindow::SizeKeeper sizeKeeper;
     float glow = 1.0f;
 
 private:
@@ -98,6 +99,7 @@ private:
     int presetZoneAt (juce::Point<float> p) const;
 
     PeachyAudioProcessor& proc;
+    NineHandsPresets::Menus userPresets { proc.presets, *this, [this] (const juce::String& s) { flash (s); } };
     std::unique_ptr<nh::Knob> knobs[PeachyAudioProcessor::numKnobs];
     LeverSwitch octSwitch;
     FootSwitchArea preFs, fuzzFs;
