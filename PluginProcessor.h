@@ -6,6 +6,7 @@
 #include <atomic>
 #include "PeachyDSP.h"
 #include "NineHandsPresets.h"
+#include "NineHandsSize.h"
 
 //==============================================================================
 // PEACHY (NINE HANDS | DSP) - preampli + fuzz au format pedale double. Voir README.md et PeachyDSP.h.
@@ -75,7 +76,7 @@ public:
     static juce::StringArray gateNames() { return { "Off", "Light", "Medium", "Strong" }; }
 
     // informations pour la fenetre
-    std::atomic<int> uiSizeIdx { -1 };   // taille de fenetre choisie au menu de cette instance (-1 = taille par defaut)
+    NineHandsSize::OwnSize ownSize;          // taille choisie pour cette fenêtre, enregistrée avec le projet
     std::atomic<int>   currentPreset { 0 }, presetCounter { 0 };
     NineHandsPresets::Library presets { JucePlugin_Name, [this] (juce::XmlElement& x) { writePreset (x); }, [this] (const juce::XmlElement& x) { readPreset (x); },
                                         [this] { currentPreset = NineHandsPresets::userIndex; ++presetCounter; }, [] (NineHandsPresets::Library& l) { l.importSlots (l.appData().getChildFile ("Peachy").getChildFile ("UserPresets.xml")); } };
